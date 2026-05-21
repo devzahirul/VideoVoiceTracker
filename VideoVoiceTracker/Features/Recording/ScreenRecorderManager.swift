@@ -1,183 +1,87 @@
 import Foundation
 import ReplayKit
-import AVFoundation
-
-// MARK: - RecordingSession
-
-/// Non-actor helper that owns an AVAssetWriter and receives CMSampleBuffers
-/// from RPScreenRecorder's capture handler.
-///
-/// Marked @unchecked Sendable because it uses NSLock to serialise all
-/// mutations — callers may pass it across concurrency domains safely.
-private final class RecordingSession: @unchecked Sendable {
-
-    let outputURL: URL
-
-    private let writer:      AVAssetWriter
-    private let videoInput:  AVAssetWriterInput
-    private let audioInput:  AVAssetWriterInput
-    private let lock =       NSLock()
-    private var hasStarted = false
-
-    init(outputURL: URL) throws {
-        self.outputURL = outputURL
-        writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
-
-        // Video: H.264 at device native resolution × scale factor
-        let scale  = UIScreen.main.scale
-        let bounds = UIScreen.main.bounds
-        let videoSettings: [String: Any] = [
-            AVVideoCodecKey:  AVVideoCodecType.h264,
-            AVVideoWidthKey:  Int(bounds.width  * scale),
-            AVVideoHeightKey: Int(bounds.height * scale),
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 4_000_000,          // 4 Mbps — quality/size balance
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-            ],
-        ]
-        videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-        videoInput.expectsMediaDataInRealTime = true
-
-        // Audio: AAC stereo 128 kbps
-        let audioSettings: [String: Any] = [
-            AVFormatIDKey:          kAudioFormatMPEG4AAC,
-            AVSampleRateKey:        44_100,
-            AVNumberOfChannelsKey:  2,
-            AVEncoderBitRateKey:    128_000,
-        ]
-        audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-        audioInput.expectsMediaDataInRealTime = true
-
-        writer.add(videoInput)
-        writer.add(audioInput)
-    }
-
-    /// Thread-safe sample-buffer append. Safe to call from the RPScreenRecorder
-    /// capture handler which runs on an arbitrary background thread.
-    func append(_ sampleBuffer: CMSampleBuffer, type: RPSampleBufferType) {
-        lock.lock()
-        defer { lock.unlock() }
-
-        guard writer.status == .unknown || writer.status == .writing else { return }
-
-        if !hasStarted {
-            writer.startWriting()
-            writer.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-            hasStarted = true
-        }
-
-        switch type {
-        case .video:
-            if videoInput.isReadyForMoreMediaData { videoInput.append(sampleBuffer) }
-        case .audioApp:
-            if audioInput.isReadyForMoreMediaData { audioInput.append(sampleBuffer) }
-        default:
-            break  // Ignore microphone — screen recordings use app audio only
-        }
-    }
-
-    /// Marks inputs as finished and awaits AVAssetWriter completion.
-    func finish() async throws {
-        videoInput.markAsFinished()
-        audioInput.markAsFinished()
-
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            self.writer.finishWriting {
-                if self.writer.status == .completed {
-                    cont.resume()
-                } else {
-                    let err = self.writer.error
-                        ?? RecordingError.writerSetupFailed("Writer finished in unexpected state")
-                    cont.resume(throwing: err)
-                }
-            }
-        }
-    }
-
-    func cancel() {
-        writer.cancelWriting()
-    }
-}
 
 // MARK: - ScreenRecorderManager
+//
+// Extension-based recording architecture:
+//
+//   ┌─────────────────────┐     App Group UserDefaults     ┌──────────────────────────┐
+//   │   Host App          │◀──── state: idle/started/ ─────│  BroadcastUploadExtension │
+//   │  (this file)        │      finished/failed            │  (SampleHandler.swift)    │
+//   │                     │                                 │                           │
+//   │  RPSystemBroadcast  │     App Group container MP4     │  AVAssetWriter            │
+//   │  PickerView trigger │◀──── current_recording.mp4 ────│  writes video + audio     │
+//   └─────────────────────┘                                 └──────────────────────────┘
+//
+// Why an extension?
+//   RPScreenRecorder.startCapture() records only the HOST app's own screen.
+//   Recording the FULL device screen (including other apps, Control Centre,
+//   notifications) requires an RPBroadcastSampleHandler running in a Broadcast
+//   Upload Extension process.  The extension receives raw CMSampleBuffers for
+//   every pixel of every app on screen.
+//
+// Flow:
+//   1. RecordingView embeds RPSystemBroadcastPickerView (a UIButton subclass).
+//   2. User taps it → iOS presents the system broadcast picker.
+//   3. User selects "VideoVoiceTracker" → iOS starts BroadcastUploadExtension.
+//   4. SampleHandler.broadcastStarted() creates the AVAssetWriter, signals .started.
+//   5. ScreenRecorderManager.monitorState() yields .started to RecordingView.
+//   6. User stops via Control Centre long-press → SampleHandler.broadcastFinished()
+//      finalises the writer and signals .finished.
+//   7. ScreenRecorderManager.monitorState() yields .finished; host app reads MP4.
 
-/// Actor that owns the RPScreenRecorder lifecycle and serialises all start/stop state.
-///
-/// Design: The RPScreenRecorder sample-buffer callback is synchronous and runs on a
-/// background thread. Rather than bridging every buffer to the actor (which would
-/// serialise each append through the actor's executor and add latency), we hand the
-/// non-actor `RecordingSession` helper to the callback directly.  The actor only
-/// manages the *lifecycle* transitions (start / stop / cleanup).
 actor ScreenRecorderManager {
-
-    private let recorder = RPScreenRecorder.shared()
-    private var currentSession: RecordingSession?
 
     // MARK: - Public Interface
 
-    var isAvailable: Bool { recorder.isAvailable }
-    var isRecording:  Bool { recorder.isRecording }
+    /// An AsyncStream that emits every state change written by the extension.
+    /// Yields only on *changes* — equal consecutive states are suppressed.
+    /// The stream never finishes naturally; cancel the consuming Task to stop it.
+    func monitorState() -> AsyncStream<BroadcastRecordingState> {
+        AsyncStream { continuation in
+            let task = Task { [weak self] in
+                guard let self else { return }
+                var lastState = BroadcastConfig.readState()
 
-    /// Starts a screen capture session.  Throws `RecordingError.notAvailable` if
-    /// ReplayKit is unavailable (e.g. on Simulator with no entitlement).
-    func startRecording() async throws {
-        guard recorder.isAvailable else { throw RecordingError.notAvailable }
-        guard !recorder.isRecording else { throw RecordingError.alreadyRecording }
-
-        cleanupCurrentSession()
-
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("screen_\(UUID().uuidString).mp4")
-
-        let session = try RecordingSession(outputURL: outputURL)
-        currentSession = session
-
-        // Bridge the completionHandler to async/await via a continuation.
-        // The capture handler is called on a background thread for each buffer — it
-        // bypasses the actor and calls session.append() which has its own NSLock.
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            recorder.startCapture(handler: { [session] sampleBuffer, type, error in
-                if let error {
-                    // Sample-level errors are non-fatal — log and keep recording.
-                    print("[ScreenRecorderManager] Non-fatal sample error: \(error.localizedDescription)")
-                    return
+                while !Task.isCancelled {
+                    let current = BroadcastConfig.readState()
+                    if current != lastState {
+                        continuation.yield(current)
+                        lastState = current
+                    }
+                    // 300 ms poll — fast enough for responsive UI, cheap enough
+                    // to run continuously without meaningful battery impact.
+                    try? await Task.sleep(nanoseconds: 300_000_000)
                 }
-                session.append(sampleBuffer, type: type)
-            }, completionHandler: { error in
-                if let error {
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume()
-                }
-            })
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    /// Stops the current capture and finalises the output file.
-    /// Returns the URL to the recorded `.mp4`.
-    func stopRecording() async throws -> URL {
-        guard recorder.isRecording, let session = currentSession else {
-            throw RecordingError.notRecording
-        }
+    /// Returns the URL where the extension writes its output, or nil if the
+    /// App Group container is not accessible (e.g. entitlement missing in dev).
+    var outputURL: URL? { BroadcastConfig.outputURL }
 
-        // Stop RPScreenRecorder first, then finalise the writer
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            recorder.stopCapture { error in
-                if let error { cont.resume(throwing: error) }
-                else         { cont.resume() }
+    /// Resets shared state and removes any leftover recording from a previous session.
+    /// Call this before showing RecordingView so a stale "finished" flag is not
+    /// misread as the result of the current session.
+    func prepareForNewRecording() {
+        BroadcastConfig.writeState(.idle)
+        if let url = BroadcastConfig.outputURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Programmatically stops the active broadcast.
+    /// This is a courtesy method — the user can also stop via Control Centre.
+    /// Safe to call even if no broadcast is active (RPBroadcastController
+    /// silently ignores the call in that case).
+    func stopBroadcast(controller: RPBroadcastController) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            controller.finishBroadcast { _ in
+                cont.resume()
             }
         }
-
-        try await session.finish()
-        return session.outputURL
-    }
-
-    // MARK: - Private
-
-    private func cleanupCurrentSession() {
-        guard let session = currentSession else { return }
-        session.cancel()
-        try? FileManager.default.removeItem(at: session.outputURL)
-        currentSession = nil
     }
 }

@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+
+    <key>CFBundleDisplayName</key>
+    <string>VVT Broadcast</string>
+
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+
+    <!--
+        Must match BroadcastConfig.extensionBundleID exactly:
+            com.videovoicetracker.app.BroadcastUploadExtension
+    -->
+
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+
+    <key>CFBundleVersion</key>
+    <string>1</string>
+
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+
+    <!-- ── Extension declaration ──────────────────────────────────────── -->
+    <key>NSExtension</key>
+    <dict>
+
+        <!--
+            com.apple.broadcast-services-upload declares this as a
+            Broadcast Upload Extension.  ReplayKit routes sample buffers
+            directly to the SampleHandler class named below.
+        -->
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.broadcast-services-upload</string>
+
+        <!--
+            Must match the class name in SampleHandler.swift.
+            $(PRODUCT_MODULE_NAME) expands to the target's module name in Xcode.
+        -->
+        <key>NSExtensionPrincipalClass</key>
+        <string>$(PRODUCT_MODULE_NAME).SampleHandler</string>
+
+        <!--
+            RPBroadcastProcessMode controls where sample-buffer processing runs:
+            • RPBroadcastProcessModeSampleBuffer  — extension process (recommended)
+            • RPBroadcastProcessModeVideo          — in-app process (deprecated)
+        -->
+        <key>RPBroadcastProcessMode</key>
+        <string>RPBroadcastProcessModeSampleBuffer</string>
+
+    </dict>
+
+</dict>
+</plist>
