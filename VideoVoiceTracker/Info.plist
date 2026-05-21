@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+
+    <!-- ── App identity ─────────────────────────────────────────────── -->
+    <key>CFBundleDisplayName</key>
+    <string>VideoVoiceTracker</string>
+
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+
+    <key>CFBundleVersion</key>
+    <string>1</string>
+
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+
+    <!-- ── iOS version ───────────────────────────────────────────────── -->
+    <key>MinimumOSVersion</key>
+    <string>16.0</string>
+
+    <!-- ── Privacy usage descriptions (REQUIRED — App Store rejection
+             if any of these are missing and the entitlement is present) ── -->
+
+    <!--
+        ReplayKit screen recording. RPScreenRecorder does not require its own
+        key, but in-app recording surfaces a system prompt that identifies the
+        app by name.  The microphone key is required because ReplayKit can
+        capture microphone audio during screen recording.
+    -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>VideoVoiceTracker uses your microphone to capture system audio during screen recordings.</string>
+
+    <!--
+        Saving the final dubbed video to the photo library.
+        NSPhotoLibraryAddUsageDescription covers write-only access (iOS 11+).
+        NSPhotoLibraryUsageDescription covers read+write and is still required
+        by some device configurations; include both to be safe.
+    -->
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>VideoVoiceTracker saves your dubbed video to your photo library.</string>
+
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>VideoVoiceTracker accesses your photo library to read and save dubbed videos.</string>
+
+    <!--
+        If the user grants "Allow Full Access" in Screen Recording settings,
+        ReplayKit can also capture camera input. Declare the key so the system
+        prompt is attributed to the correct purpose.
+    -->
+    <key>NSCameraUsageDescription</key>
+    <string>VideoVoiceTracker may access the camera if you enable front-camera capture in screen recording.</string>
+
+    <!-- ── API keys injected from xcconfig at build time ────────────── -->
+    <!--
+        Create Config/Debug.xcconfig and Config/Release.xcconfig with:
+            OPENAI_API_KEY = sk-...
+            ELEVENLABS_API_KEY = ...
+        Both files must be in .gitignore.
+    -->
+    <key>OPENAI_API_KEY</key>
+    <string>$(OPENAI_API_KEY)</string>
+
+    <key>ELEVENLABS_API_KEY</key>
+    <string>$(ELEVENLABS_API_KEY)</string>
+
+    <!-- ── Background modes ──────────────────────────────────────────── -->
+    <!--
+        "audio" keeps the AVAssetWriter session alive when the user switches
+        apps during a recording.  Without this, iOS suspends the process and
+        RPScreenRecorder stops delivering sample buffers.
+    -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
+
+    <!-- ── UI configuration ─────────────────────────────────────────── -->
+    <key>UILaunchScreen</key>
+    <dict/>
+
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key>
+        <false/>
+        <key>UISceneConfigurations</key>
+        <dict/>
+    </dict>
+
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+
+    <key>UISupportedInterfaceOrientations~ipad</key>
+    <array>
+        <string>UIInterfaceOrientationPortrait</string>
+        <string>UIInterfaceOrientationPortraitUpsideDown</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+    </array>
+
+    <!-- Required by Xcode 15+ for App Store submissions -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+
+</dict>
+</plist>
